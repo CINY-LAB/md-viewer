@@ -39,11 +39,38 @@
     </header>
     <div id="pathLine" class="pathline"></div>
     <div id="tabs" class="tabs"></div>
+    <div id="extbar" class="extbar" hidden>
+      <span id="extMsg"></span>
+      <span class="extbtns">
+        <button id="extReload" title="다시 읽기: 내 수정 내용을 버리고 파일 내용으로 바꿈">다시 읽기</button>
+        <button id="extKeep" title="내 내용 유지: 알림을 닫음. 저장하면 파일을 덮어씀">내 내용 유지</button>
+        <button id="extClose" title="닫기" aria-label="닫기">×</button>
+      </span>
+    </div>
     <main class="content">
       <div id="empty" class="empty">위의 "열기"로 파일을 열거나 "새 파일"로 시작함<br />Ctrl+O 열기 · Ctrl+N 새 파일 · Ctrl+E 보기/편집 전환 · Ctrl+S 저장 · Ctrl+W 탭 닫기</div>
       <article id="viewer" class="viewer markdown-body" hidden></article>
       <div id="editor" class="editor" hidden></div>
+      <div id="findbar" class="findbar" hidden>
+        <input id="findInput" placeholder="찾기" autocomplete="off" spellcheck="false" />
+        <span id="findCount" class="find-count"></span>
+        <button id="findPrev" title="이전 (Shift+Enter)" aria-label="이전">↑</button>
+        <button id="findNext" title="다음 (Enter)" aria-label="다음">↓</button>
+        <button id="findClose" title="닫기 (Esc)" aria-label="닫기">×</button>
+      </div>
+      <div id="dropcover" class="dropcover" hidden></div>
     </main>
     <div id="status" class="status"></div>
+    <div id="confirm" class="confirm-back" hidden>
+      <div class="confirm" role="dialog" aria-modal="true" aria-labelledby="cfTitle">
+        <b id="cfTitle">저장하지 않은 내용이 있음</b>
+        <p id="cfMsg"></p>
+        <div class="confirm-btns">
+          <button id="cfSave" class="primary">저장</button>
+          <button id="cfDiscard">저장 안 함</button>
+          <button id="cfCancel">취소</button>
+        </div>
+      </div>
+    </div>
   </body>
 </html>

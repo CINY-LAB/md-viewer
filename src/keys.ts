@@ -6,6 +6,7 @@ export const KEYS = {
   openFile: "Mod-o",
   newFile: "Mod-n",
   closeTab: "Mod-w",
+  find: "Mod-f",
 } as const;
 
 export type KeyAction = keyof typeof KEYS;

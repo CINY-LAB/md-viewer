@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::platform::display_path;
+use crate::watch::Watch;
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
 const TEXT_EXTS: [&str; 4] = ["md", "markdown", "mdx", "txt"];
@@ -23,7 +24,7 @@ pub struct Opened {
     pub name: String,
 }
 
-fn has_text_ext(p: &Path) -> bool {
+pub(crate) fn has_text_ext(p: &Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
         .map(|e| TEXT_EXTS.contains(&e.to_ascii_lowercase().as_str()))
@@ -58,6 +59,26 @@ pub fn resolve_allowed(path: &str, allowed: &HashSet<PathBuf>) -> Result<PathBuf
     }
 }
 
+// 허용 목록에 있는 경로를 찾음. 파일이 있으면 canonicalize 결과로, 사라졌으면(삭제/이동) 등록된 경로의 화면용 문자열과
+// 정확히 같을 때만 인정함 (임의의 경로를 canonicalize 해서 존재 여부를 알아내지 않음)
+pub fn find_allowed(path: &str, allowed: &HashSet<PathBuf>) -> Option<PathBuf> {
+    if let Ok(c) = fs::canonicalize(path) {
+        return allowed.contains(&c).then_some(c);
+    }
+    allowed.iter().find(|p| display_path(p) == path).cloned()
+}
+
+// 쓰기용 경로 확인: 사라진 파일도 허용 목록에 등록된 경로면 같은 경로에 다시 만들 수 있음
+fn resolve_for_write(path: &str, allowed: &HashSet<PathBuf>) -> Result<PathBuf, String> {
+    match resolve_allowed(path, allowed) {
+        Ok(p) => Ok(p),
+        Err(e) => match find_allowed(path, allowed) {
+            Some(p) if !p.exists() => Ok(p),
+            _ => Err(e),
+        },
+    }
+}
+
 pub fn read_file_impl(path: &str, allowed: &HashSet<PathBuf>) -> Result<String, String> {
     let p = resolve_allowed(path, allowed)?;
     ensure_text_ext(&p)?;
@@ -83,13 +104,15 @@ fn atomic_write(p: &Path, content: &str) -> Result<(), String> {
     result.map_err(|e| format!("저장 실패: {e}"))
 }
 
-pub fn write_file_impl(path: &str, content: &str, allowed: &HashSet<PathBuf>) -> Result<(), String> {
-    let p = resolve_allowed(path, allowed)?;
+// 쓴 파일의 실제 경로를 돌려줌 (자기 저장을 외부 변경 감시에서 빼기 위함)
+pub fn write_file_impl(path: &str, content: &str, allowed: &HashSet<PathBuf>) -> Result<PathBuf, String> {
+    let p = resolve_for_write(path, allowed)?;
     ensure_text_ext(&p)?;
-    if !p.is_file() {
+    if p.exists() && !p.is_file() {
         return Err("기존 파일만 저장할 수 있음".to_string());
     }
-    atomic_write(&p, content)
+    atomic_write(&p, content)?;
+    Ok(p)
 }
 
 pub(crate) fn register(state: &State<'_, Allowed>, canon: &Path) -> Result<Opened, String> {
@@ -136,6 +159,7 @@ pub async fn save_file_as(
     content: String,
     suggested: Option<String>,
     state: State<'_, Allowed>,
+    watch: State<'_, Watch>,
 ) -> Result<Option<Opened>, String> {
     use tauri_plugin_dialog::DialogExt;
     let mut dlg = app.dialog().file().add_filter("Markdown / 텍스트", &TEXT_EXTS);
@@ -155,6 +179,7 @@ pub async fn save_file_as(
     let target = normalize_save_path(&target)?;
     atomic_write(&target, &content)?;
     let canon = fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    watch.note_written(&canon);
     register(&state, &canon).map(Some)
 }
 
@@ -163,9 +188,79 @@ pub fn read_file(path: String, state: State<'_, Allowed>) -> Result<String, Stri
     read_file_impl(&path, &allowed_of(&state))
 }
 
+// ---------- 이미지 (T-0008) ----------
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+fn image_mime(p: &Path) -> Option<&'static str> {
+    let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+// 이미지 경로를 절대경로로 바꾼다. 상대경로는 문서(허용 목록에 있는 md 파일)의 폴더 기준.
+// 저장 전 새 파일(doc 없음)은 절대경로만 받는다.
+pub fn resolve_image_path(doc: Option<&str>, src: &str, allowed: &HashSet<PathBuf>) -> Result<PathBuf, String> {
+    // file:///C:/a.png -> C:/a.png, file:///home/a.png -> /home/a.png
+    let src = match src.strip_prefix("file://") {
+        Some(rest) if rest.as_bytes().get(2) == Some(&b':') => &rest[1..],
+        Some(rest) => rest,
+        None => src,
+    };
+    let raw = Path::new(src);
+    if raw.is_absolute() {
+        return Ok(raw.to_path_buf());
+    }
+    let doc = doc.ok_or("저장 전 문서는 상대경로 이미지를 표시할 수 없음")?;
+    let base = resolve_allowed(doc, allowed)?;
+    let dir = base.parent().ok_or("문서 폴더를 찾을 수 없음")?;
+    Ok(dir.join(raw))
+}
+
+pub fn read_image_impl(doc: Option<&str>, src: &str, allowed: &HashSet<PathBuf>) -> Result<String, String> {
+    let p = resolve_image_path(doc, src, allowed)?;
+    let mime = image_mime(&p).ok_or("이미지 확장자가 아님")?;
+    let meta = fs::metadata(&p).map_err(|e| format!("이미지를 열 수 없음: {e}"))?;
+    if !meta.is_file() {
+        return Err("파일이 아님".to_string());
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err("이미지가 너무 큼 (20MB 초과)".to_string());
+    }
+    let bytes = fs::read(&p).map_err(|e| format!("이미지를 읽을 수 없음: {e}"))?;
+    Ok(format!("data:{mime};base64,{}", base64(&bytes)))
+}
+
 #[tauri::command]
-pub fn write_file(path: String, content: String, state: State<'_, Allowed>) -> Result<(), String> {
-    write_file_impl(&path, &content, &allowed_of(&state))
+pub fn read_image(doc: Option<String>, src: String, state: State<'_, Allowed>) -> Result<String, String> {
+    read_image_impl(doc.as_deref(), &src, &allowed_of(&state))
+}
+
+#[tauri::command]
+pub fn write_file(path: String, content: String, state: State<'_, Allowed>, watch: State<'_, Watch>) -> Result<(), String> {
+    let p = write_file_impl(&path, &content, &allowed_of(&state))?;
+    watch.note_written(&p); // 자기 저장은 외부 변경으로 보지 않음
+    Ok(())
 }
 
 // 창 닫기 요청 처리. 저장하지 않은 내용이 있으면 Rust 확인창으로 묻고, 승인하면 종료한다.
@@ -321,5 +416,79 @@ mod tests {
         atomic_write(&p, "hello").unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "hello");
         assert!(!base.join("fresh.md.mdv-tmp").exists());
+    }
+
+    #[test]
+    fn find_allowed_accepts_registered_even_after_deletion_but_not_others() {
+        let (base, mut al) = setup();
+        let f = add(&base, &mut al, "a.md", "x");
+        fs::write(base.join("other.md"), "x").unwrap();
+        assert_eq!(find_allowed(&s(&f), &al), Some(f.clone()));
+        assert_eq!(find_allowed(&s(&base.join("other.md")), &al), None);
+        fs::remove_file(&f).unwrap();
+        // 사라진 뒤에도 등록된 경로(화면용 문자열)와 같으면 찾음, 등록되지 않은 없는 경로는 못 찾음
+        assert_eq!(find_allowed(&display_path(&f), &al), Some(f.clone()));
+        assert_eq!(find_allowed(&s(&base.join("nothing.md")), &al), None);
+    }
+
+    #[test]
+    fn write_recreates_registered_file_that_was_deleted_but_not_unregistered_ones() {
+        let (base, mut al) = setup();
+        let f = add(&base, &mut al, "a.md", "old");
+        fs::remove_file(&f).unwrap();
+        let written = write_file_impl(&display_path(&f), "new", &al).unwrap();
+        assert_eq!(fs::read_to_string(&written).unwrap(), "new");
+        assert!(write_file_impl(&s(&base.join("never.md")), "x", &al).is_err());
+        assert!(!base.join("never.md").exists());
+    }
+
+    #[test]
+    fn write_returns_real_path_for_self_save_tracking() {
+        let (base, mut al) = setup();
+        let f = add(&base, &mut al, "a.md", "old");
+        assert_eq!(write_file_impl(&s(&f), "new", &al).unwrap(), f);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_known_values() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn relative_image_resolves_from_doc_folder() {
+        let dir = std::env::temp_dir().join(format!("mdv-img-{}", std::process::id()));
+        fs::create_dir_all(dir.join("img")).unwrap();
+        let doc = dir.join("a.md");
+        fs::write(&doc, "x").unwrap();
+        fs::write(dir.join("img").join("p.png"), [1u8, 2, 3]).unwrap();
+        let mut allowed = HashSet::new();
+        allowed.insert(fs::canonicalize(&doc).unwrap());
+        let url = read_image_impl(Some(doc.to_str().unwrap()), "img/p.png", &allowed).unwrap();
+        assert_eq!(url, "data:image/png;base64,AQID");
+        // 절대경로
+        let abs = dir.join("img").join("p.png");
+        assert!(read_image_impl(None, abs.to_str().unwrap(), &allowed).is_ok());
+        let file_url = format!("file:///{}", abs.to_str().unwrap().replace('\\', "/").trim_start_matches('/'));
+        assert!(read_image_impl(None, &file_url, &allowed).is_ok());
+        // ../ 상대경로
+        let sub = dir.join("img").join("b.md");
+        fs::write(&sub, "x").unwrap();
+        allowed.insert(fs::canonicalize(&sub).unwrap());
+        assert!(read_image_impl(Some(sub.to_str().unwrap()), "../img/p.png", &allowed).is_ok());
+        // 없는 파일은 오류로 돌려줌 (앱은 alt 유지)
+        assert!(read_image_impl(Some(doc.to_str().unwrap()), "img/none.png", &allowed).is_err());
+        // 저장 전 문서의 상대경로, 이미지가 아닌 확장자는 거부
+        assert!(read_image_impl(None, "img/p.png", &allowed).is_err());
+        assert!(read_image_impl(Some(doc.to_str().unwrap()), "a.md", &allowed).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
