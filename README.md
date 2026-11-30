@@ -104,13 +104,12 @@ Vite 개발 서버(`http://localhost:1420`)와 함께 앱이 실행되며, 프�
 ### 배포용 빌드
 
 ```bash
-npm run tauri build
+npm run build:release
 ```
 
-빌드 결과물은 아래 위치에 생성됩니다.
+설치 파일은 `release/v<버전>/mdv_<버전>_x64-setup.exe` 로 모입니다. 버전은 `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` 3곳을 같은 값으로 올려야 합니다(불일치 시 복사 스크립트가 중단됨).
 
-- 실행 파일: `src-tauri/target/release/`
-- 설치 파일: `src-tauri/target/release/bundle/` (Windows는 `msi`, `nsis` 폴더)
+- 원본 위치: `src-tauri/target/release/bundle/nsis/`
 
 ### 테스트
 

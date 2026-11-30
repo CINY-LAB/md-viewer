@@ -49,6 +49,7 @@ pub fn parse_args(args: &[String], cwd: &Path) -> Parsed {
 pub struct OpenEvent {
     pub files: Vec<Opened>,
     pub errors: Vec<String>,
+    pub source: String, // "drop" 이면 끌어 놓기, 비어 있으면 실행 인자
 }
 
 #[derive(Default)]
@@ -84,9 +85,27 @@ impl Pending {
 // 파일 열기 요청의 단일 진입점: 해석 -> 허용 목록 등록 -> 프런트 전달(또는 큐 적재).
 // 호출처: 첫 실행 인자, 두 번째 실행 콜백, (macOS) 열기 이벤트.
 pub fn handle_open(app: &AppHandle, args: &[String], cwd: &Path) {
+    open_from(app, args, cwd, "");
+}
+
+// 창에 끌어 놓은 파일: 실행 인자와 같은 검사(절대 경로, canonicalize, 파일 여부, 확장자)와 등록을 거침
+pub fn handle_drop(app: &AppHandle, paths: &[PathBuf]) {
+    open_from(app, &drop_args(paths), Path::new("/"), "drop");
+}
+
+fn drop_args(paths: &[PathBuf]) -> Vec<String> {
+    std::iter::once(String::new()).chain(paths.iter().map(|p| p.to_string_lossy().into_owned())).collect()
+}
+
+// 끌고 들어오는 중에 열 수 있는 파일이 하나라도 있는지 (덮개 문구를 정하기 위함. 등록은 놓을 때 handle_drop 에서 함)
+pub fn drop_supported(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| p.is_file() && crate::fs_cmds::has_text_ext(p))
+}
+
+fn open_from(app: &AppHandle, args: &[String], cwd: &Path, source: &str) {
     let parsed = parse_args(args, cwd);
     let allowed = app.state::<Allowed>();
-    let mut ev = OpenEvent { files: Vec::new(), errors: parsed.errors };
+    let mut ev = OpenEvent { files: Vec::new(), errors: parsed.errors, source: source.to_string() };
     for f in &parsed.files {
         match register(&allowed, f) {
             Ok(o) => ev.files.push(o),
@@ -204,7 +223,31 @@ mod tests {
     }
 
     fn ev(name: &str) -> OpenEvent {
-        OpenEvent { files: vec![Opened { path: name.into(), name: name.into() }], errors: vec![] }
+        OpenEvent { files: vec![Opened { path: name.into(), name: name.into() }], errors: vec![], source: String::new() }
+    }
+
+    #[test]
+    fn drop_args_are_checked_like_launch_args() {
+        let base = setup();
+        fs::write(base.join("a.md"), "x").unwrap();
+        fs::write(base.join("b.txt"), "x").unwrap();
+        fs::write(base.join("pic.png"), "x").unwrap();
+        let paths = vec![base.join("a.md"), base.join("pic.png"), base.join("한글 폴더"), base.join("b.txt"), base.join("a.md")];
+        let r = parse_args(&drop_args(&paths), Path::new("/"));
+        assert_eq!(r.files, vec![canon(&base.join("a.md")), canon(&base.join("b.txt"))]); // 순서 유지, 중복 제거
+        assert_eq!(r.errors.len(), 2); // 지원하지 않는 확장자와 폴더
+    }
+
+    #[test]
+    fn drop_supported_needs_at_least_one_real_text_file() {
+        let base = setup();
+        fs::write(base.join("a.md"), "x").unwrap();
+        fs::write(base.join("pic.png"), "x").unwrap();
+        assert!(drop_supported(&[base.join("pic.png"), base.join("a.md")]));
+        assert!(!drop_supported(&[base.join("pic.png")]));
+        assert!(!drop_supported(&[base.join("한글 폴더")]));
+        assert!(!drop_supported(&[base.join("none.md")]));
+        assert!(!drop_supported(&[]));
     }
 
     #[test]

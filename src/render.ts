@@ -13,6 +13,12 @@ import json from "highlight.js/lib/languages/json";
 import xml from "highlight.js/lib/languages/xml";
 import css from "highlight.js/lib/languages/css";
 import rust from "highlight.js/lib/languages/rust";
+import python from "highlight.js/lib/languages/python";
+import go from "highlight.js/lib/languages/go";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
+import ini from "highlight.js/lib/languages/ini";
+import diff from "highlight.js/lib/languages/diff";
 
 hljs.registerLanguage("java", java);
 hljs.registerLanguage("javascript", javascript);
@@ -24,6 +30,13 @@ hljs.registerLanguage("json", json);
 hljs.registerLanguage("xml", xml);
 hljs.registerLanguage("css", css);
 hljs.registerLanguage("rust", rust);
+// T-0010: 별칭(py, golang, h, hpp, cc, toml 등)은 각 언어 정의에 들어 있음
+hljs.registerLanguage("python", python);
+hljs.registerLanguage("go", go);
+hljs.registerLanguage("c", c);
+hljs.registerLanguage("cpp", cpp);
+hljs.registerLanguage("ini", ini);
+hljs.registerLanguage("diff", diff);
 hljs.registerAliases(["js", "jsx"], { languageName: "javascript" });
 hljs.registerAliases(["ts"], { languageName: "typescript" });
 hljs.registerAliases(["sh", "shell", "zsh"], { languageName: "bash" });
