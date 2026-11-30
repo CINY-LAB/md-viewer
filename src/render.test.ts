@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { renderMarkdown, toggleCheckbox } from "./render";
 
 describe("renderMarkdown", () => {
+  it("추가 언어(python, go, cpp, ini, diff)와 별칭을 하이라이트함 (T-0010)", () => {
+    for (const lang of ["python", "py", "go", "golang", "c", "cpp", "hpp", "ini", "toml", "diff"]) {
+      expect(renderMarkdown("```" + lang + "\nx = 1\n+ y\n```\n")).toContain("hljs-");
+    }
+  });
+
   it("표를 table 로 렌더링함", () => {
     const html = renderMarkdown("| a | b |\n|---|---|\n| 1 | 2 |\n");
     expect(html).toContain("<table>");

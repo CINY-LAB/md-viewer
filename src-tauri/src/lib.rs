@@ -63,6 +63,7 @@ pub fn run() {
             fs_cmds::read_image,
             fs_cmds::write_file,
             fs_cmds::request_exit,
+            platform::open_url,
             open_args::frontend_ready,
             watch::watch_paths,
             session::save_session,

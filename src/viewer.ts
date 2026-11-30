@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { renderMarkdown } from "./render";
 import { clampIndex, findMatches } from "./find";
+import { externalUrl, isRemoteImage, remoteImageLabel } from "./links";
 
 const el = () => document.getElementById("viewer") as HTMLElement;
 
@@ -12,13 +13,21 @@ export function showView(text: string, scroll = 0, docPath: string | null = null
 }
 
 // 로컬 이미지: 문서 폴더 기준 절대경로로 바꿔 Rust 에서 읽고 data URL 로 표시함 (CSP 는 data: 만 허용)
-const REMOTE = /^(?:[a-z][a-z0-9+.-]*:)?\/\//i; // http://, https://, // 등 원격 주소
 const imgCache = new Map<string, string>();
 
 function loadLocalImages(root: HTMLElement, docPath: string | null) {
   root.querySelectorAll("img").forEach((img) => {
     const raw = img.getAttribute("src") ?? "";
-    if (!raw || raw.startsWith("data:") || (REMOTE.test(raw) && !raw.startsWith("file:"))) return;
+    if (!raw || raw.startsWith("data:")) return;
+    if (isRemoteImage(raw)) {
+      // 원격 이미지는 CSP 로 막혀 깨진 아이콘이 뜨므로 안내 문구로 바꿈 (T-0010)
+      const note = document.createElement("span");
+      note.className = "img-remote";
+      note.textContent = remoteImageLabel(img.getAttribute("alt") ?? "", raw);
+      note.title = raw;
+      img.replaceWith(note);
+      return;
+    }
     let src = raw;
     try {
       src = decodeURI(raw); // markdown-it 가 한글, 공백 등을 %인코딩함
@@ -76,11 +85,16 @@ export function applyFindView(query: string, current: number, reveal: boolean): 
   return marks.length;
 }
 
-// 본문 링크는 앱 안에서 이동하지 않도록 막고, 체크박스 클릭은 줄 번호로 알린다. 스크롤은 세션 저장용으로 알린다.
+// 본문 링크는 앱 안에서 이동하지 않도록 막고 http(s) 링크만 기본 브라우저로 열며, 체크박스 클릭은 줄 번호로 알린다. 스크롤은 세션 저장용으로 알린다.
 export function initViewer(onCheckbox: (line: number) => void, onScroll: () => void) {
   el().addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
-    if (target.closest("a")) e.preventDefault();
+    const a = target.closest("a");
+    if (a) {
+      e.preventDefault();
+      const url = externalUrl(a.getAttribute("href"));
+      if (url) invoke("open_url", { url }).catch((err) => console.error(err));
+    }
     if (target instanceof HTMLInputElement && target.classList.contains("task-list-item-checkbox")) {
       e.preventDefault(); // 화면 상태는 다시 렌더링해서 맞춘다
       const line = Number(target.dataset.line);

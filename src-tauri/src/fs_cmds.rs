@@ -3,7 +3,7 @@
 // 등록은 Rust 에서 띄운 열기/저장 대화상자의 결과로만 한다. 프런트가 경로를 등록하는 명령은 없다.
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -234,7 +234,27 @@ pub fn resolve_image_path(doc: Option<&str>, src: &str, allowed: &HashSet<PathBu
     let doc = doc.ok_or("저장 전 문서는 상대경로 이미지를 표시할 수 없음")?;
     let base = resolve_allowed(doc, allowed)?;
     let dir = base.parent().ok_or("문서 폴더를 찾을 수 없음")?;
-    Ok(dir.join(raw))
+    // 상대경로는 문서 폴더 안만 허용함 (`..` 이탈, `\a.png`, `C:a.png` 차단). 절대경로는 위에서 별도 허용함 (T-0010)
+    let joined = lexical_normalize(&dir.join(raw));
+    if !joined.starts_with(dir) {
+        return Err("문서 폴더 밖 이미지는 상대경로로 표시할 수 없음".to_string());
+    }
+    Ok(joined)
+}
+
+// 파일 시스템을 보지 않고 `.`, `..` 만 정리함
+fn lexical_normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 pub fn read_image_impl(doc: Option<&str>, src: &str, allowed: &HashSet<PathBuf>) -> Result<String, String> {
@@ -484,6 +504,11 @@ mod image_tests {
         fs::write(&sub, "x").unwrap();
         allowed.insert(fs::canonicalize(&sub).unwrap());
         assert!(read_image_impl(Some(sub.to_str().unwrap()), "../img/p.png", &allowed).is_ok());
+        // 문서 폴더 밖으로 나가는 상대경로는 거부 (T-0010)
+        fs::write(dir.join("x.png"), [1u8]).unwrap();
+        assert!(read_image_impl(Some(sub.to_str().unwrap()), "../x.png", &allowed).is_err());
+        assert!(read_image_impl(Some(doc.to_str().unwrap()), "img/../../x.png", &allowed).is_err());
+        assert!(read_image_impl(Some(doc.to_str().unwrap()), "./img/../x.png", &allowed).is_ok());
         // 없는 파일은 오류로 돌려줌 (앱은 alt 유지)
         assert!(read_image_impl(Some(doc.to_str().unwrap()), "img/none.png", &allowed).is_err());
         // 저장 전 문서의 상대경로, 이미지가 아닌 확장자는 거부
